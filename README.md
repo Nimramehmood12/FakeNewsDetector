@@ -154,6 +154,20 @@ Key metrics saved in `metrics.json` include:
 - A detailed classification report (precision, recall, F1-score per class)
 - Cross-validated F1-score mean and standard deviation
 
+### Performance Visualizations
+
+|<img src="outputs/confusion_matrix.png" width="400" alt="Confusion Matrix"/> | <img src="outputs/roc_curve.png" width="400" alt="ROC Curve"/> |
+|:---:|:---:|
+| **Confusion Matrix** | **ROC Curve** |
+
+### Model Explainability (Word Clouds)
+
+The Streamlit app extracts the internal weights of the Logistic Regression model to visualize the most significant words indicating whether a news article is REAL or FAKE.
+
+*(Note: Once you take screenshots of your Word Clouds from the Streamlit app, you can drag and drop them right here into the GitHub web editor!)*
+
+<br>
+
 ---
 
 ## How It Works
