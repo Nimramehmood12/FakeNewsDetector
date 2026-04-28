@@ -11,6 +11,14 @@ Default behavior:
 
 from __future__ import annotations
 
+try:
+    import nltk
+    from nltk.stem import WordNetLemmatizer
+    from nltk.tokenize import word_tokenize
+    nltk.data.find('tokenizers/punkt')
+    nltk.data.find('corpora/wordnet')
+except (ImportError, LookupError):
+    nltk = None
 import re
 from typing import Iterable, List, Sequence, Union, Optional
 
@@ -18,6 +26,7 @@ from typing import Iterable, List, Sequence, Union, Optional
 URL_RE = re.compile(r"https?://\S+")
 EMAIL_RE = re.compile(r"\S+@\S+")
 NON_ASCII_RE = re.compile(r"[^\x00-\x7F]+")
+PUNCT_RE = re.compile(r"[^a-z0-9\s]")
 EXTRA_SPACE_RE = re.compile(r"\s+")
 
 __all__ = [
@@ -32,6 +41,8 @@ def clean_text(
     remove_urls: bool = True,
     remove_emails: bool = True,
     remove_non_ascii: bool = True,
+    remove_punctuation: bool = True,
+    lemmatize: bool = False,
     collapse_whitespace: bool = True,
 ) -> str:
     """
@@ -49,6 +60,10 @@ def clean_text(
         Remove email-like substrings.
     remove_non_ascii : bool
         Strip non-ASCII characters.
+    remove_punctuation : bool
+        Remove all punctuation characters, keeping only letters, numbers, and spaces.
+    lemmatize : bool
+        Reduce words to their base form (lemma). Requires NLTK.
     collapse_whitespace : bool
         Replace runs of whitespace with a single space and strip ends.
 
@@ -70,6 +85,14 @@ def clean_text(
         s = EMAIL_RE.sub(" ", s)
     if remove_non_ascii:
         s = NON_ASCII_RE.sub(" ", s)
+    if remove_punctuation:
+        s = PUNCT_RE.sub(" ", s)
+
+    if lemmatize:
+        if nltk is None:
+            raise ImportError("Lemmatization requires NLTK. Please run: pip install nltk")
+        s = " ".join([WordNetLemmatizer().lemmatize(w) for w in word_tokenize(s)])
+
     if collapse_whitespace:
         s = EXTRA_SPACE_RE.sub(" ", s).strip()
 

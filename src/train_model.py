@@ -12,7 +12,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
     classification_report,
@@ -22,8 +22,10 @@ from sklearn.metrics import (
     precision_recall_curve,
     average_precision_score,
 )
-from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
+from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split, GridSearchCV
 from sklearn.pipeline import Pipeline
+
+from text_clean import clean_many
 
 # -----------------------------
 # Helpers
@@ -96,7 +98,7 @@ def plot_curve(x: np.ndarray, y: np.ndarray, out: Path, title: str, xlabel: str,
 # -----------------------------
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description="Train Fake News Detector with TF-IDF (1–3 grams) + RandomForest"
+        description="Train Fake News Detector with TF-IDF (1–3 grams) + LogisticRegression"
     )
     ap.add_argument("--real", required=True, help="Path to True.csv")
     ap.add_argument("--fake", required=True, help="Path to Fake.csv")
@@ -109,7 +111,6 @@ def main() -> None:
     a = ap.parse_args()
 
     outdir = ensure_dir(Path(a.outdir))
-    charts = ensure_dir(outdir / "charts")
 
     # 1) Load data
     df_real = read_csv_any(Path(a.real))
@@ -122,13 +123,18 @@ def main() -> None:
         df["combined_text"] = (title + " " + txt).str.strip()
 
     # 3) Prepare X, y with balanced labels
-    X = pd.concat([df_real["combined_text"], df_fake["combined_text"]], ignore_index=True)
+    X_raw = pd.concat([df_real["combined_text"], df_fake["combined_text"]], ignore_index=True)
     y = np.array([0] * len(df_real) + [1] * len(df_fake))  # 0=REAL, 1=FAKE
 
-    # 4) Train/Validation split
-    X_train, X_test, y_train, y_test = X, X, y, y
+    # Pre-clean text before vectorizing. This ensures training and inference are consistent.
+    print("Cleaning text data...")
+    X = clean_many(X_raw)
 
-    # 5) Pipeline: TF-IDF (1–3 grams) + RandomForest
+    # 4) Train/Validation split
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=42, stratify=y)
+
+    # 5) Pipeline: TF-IDF (1–3 grams) + LogisticRegression
     pipe = Pipeline(
         steps=[
             (
@@ -144,35 +150,43 @@ def main() -> None:
             ),
             (
                 "clf",
-                RandomForestClassifier(
-                    n_estimators=400,
-                    max_depth=None,
+                LogisticRegression(
+                    max_iter=1000,
                     random_state=42,
-                    class_weight="balanced_subsample",
-                    n_jobs=-1,
                 ),
             ),
         ]
     )
 
-    # 6) 5-fold CV on training split for robust estimate
-    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-    cv_f1 = cross_val_score(pipe, X_train, y_train, cv=cv, scoring="f1_macro")
-    print(f"Cross-validated F1 (train split, 5-fold): {cv_f1.mean():.3f} ± {cv_f1.std():.3f}")
+    # 6) Hyperparameter Tuning with Grid Search (as proposed)
+    # Define parameter grid to search over
+    param_grid = {
+        'tfidf__ngram_range': [(1, 2), (1, 3)],
+        'tfidf__max_df': [0.75, 0.8],
+        'clf__C': [0.5, 1.0, 1.5], # Inverse of regularization strength
+    }
+    
+    # Set up Grid Search with 5-fold cross-validation
+    grid_search = GridSearchCV(pipe, param_grid, cv=5, scoring='f1_macro', n_jobs=-1, verbose=1)
+    print("Starting hyperparameter tuning with GridSearchCV...")
+    grid_search.fit(X_train, y_train)
+    
+    print(f"Best parameters found: {grid_search.best_params_}")
+    print(f"Best cross-validated F1-score: {grid_search.best_score_:.4f}")
 
-    # 7) Fit on full training split
-    pipe.fit(X_train, y_train)
+    # 7) Use the best pipeline found by Grid Search for final evaluation
+    best_pipe = grid_search.best_estimator_
 
     # 8) Evaluate on hold-out test split
-    y_prob = pipe.predict_proba(X_test)[:, 1]
+    y_prob = best_pipe.predict_proba(X_test)[:, 1]
     y_pred = (y_prob >= 0.5).astype(int)
 
     metrics = {
         "accuracy": float(accuracy_score(y_test, y_pred)),
         "roc_auc": float(roc_auc_score(y_test, y_prob)),
         "avg_precision": float(average_precision_score(y_test, y_prob)),
-        "cv_f1_macro_mean": float(cv_f1.mean()),
-        "cv_f1_macro_std": float(cv_f1.std()),
+        "cv_f1_macro_mean": float(grid_search.best_score_),
+        "cv_f1_macro_std": float(grid_search.cv_results_['std_test_score'][grid_search.best_index_]),
         "report": classification_report(y_test, y_pred, target_names=LABELS, output_dict=True),
     }
 
@@ -180,20 +194,20 @@ def main() -> None:
     (outdir / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
 
     cm = confusion_matrix(y_test, y_pred)
-    plot_confusion_matrix(cm, charts / "confusion_matrix.png")
+    plot_confusion_matrix(cm, outdir / "confusion_matrix.png")
 
     fpr, tpr, _ = roc_curve(y_test, y_prob)
-    plot_curve(fpr, tpr, charts / "roc_curve.png", "ROC Curve", "FPR", "TPR")
+    plot_curve(fpr, tpr, outdir / "roc_curve.png", "ROC Curve", "FPR", "TPR")
 
     prec, rec, _ = precision_recall_curve(y_test, y_prob)
-    plot_curve(rec, prec, charts / "pr_curve.png", "Precision-Recall Curve", "Recall", "Precision")
+    plot_curve(rec, prec, outdir / "pr_curve.png", "Precision-Recall Curve", "Recall", "Precision")
 
     # 10) Persist artifacts
     #   Save the whole pipeline as 'model.joblib' (vectorizer+model together)
-    joblib.dump(pipe, outdir / "pipeline.joblib")
+    joblib.dump(best_pipe, outdir / "pipeline.joblib")
     #   Also keep separate parts for compatibility with your existing CLI
-    vec = pipe.named_steps["tfidf"]
-    clf = pipe.named_steps["clf"]
+    vec = best_pipe.named_steps["tfidf"]
+    clf = best_pipe.named_steps["clf"]
     joblib.dump(vec, outdir / "vectorizer.joblib")
     joblib.dump(clf, outdir / "model.joblib")
 
