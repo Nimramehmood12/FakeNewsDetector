@@ -85,7 +85,7 @@ fake-news-detector/
 ### Clone the Repository
 
 ```bash
-git clone https://github.com/yourusername/fake-news-detector.git
+git clone https://github.com/Nimramehmood12/fake-news-detector.git
 cd fake-news-detector
 ```
 
